@@ -7,3 +7,4 @@ dist/
 .sf/
 .DS_Store
 *.log
+__pycache__/

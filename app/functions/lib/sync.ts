@@ -74,12 +74,14 @@ export async function loadLinkage(env: Env, linkageEntryId: string): Promise<Lin
   return parseLinkage(await env.cma.entry.get({ ...ids(env), entryId: linkageEntryId }));
 }
 
-// Bookkeeping on the linkage entry (draft update, not republished). Retries once on a conflict.
+// Bookkeeping on the linkage entry (draft update, not republished): one GET + one PUT, two more on
+// a version conflict. Values go under the locale the entry already uses (the space default).
 export async function updateLinkageFields(env: Env, linkageEntryId: string, values: Record<string, unknown>): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const entry = await env.cma.entry.get({ ...ids(env), entryId: linkageEntryId });
+    const locale = Object.keys(entry.fields?.contentTypeId ?? {})[0] ?? 'en-US';
     const fields = { ...entry.fields };
-    for (const [k, v] of Object.entries(values)) fields[k] = { 'en-US': v };
+    for (const [k, v] of Object.entries(values)) fields[k] = { [locale]: v };
     try {
       await env.cma.entry.update({ ...ids(env), entryId: linkageEntryId }, { ...entry, fields });
       return;
@@ -90,8 +92,11 @@ export async function updateLinkageFields(env: Env, linkageEntryId: string, valu
   }
 }
 
+// Asset URLs come from the latest asset version (the plain CMA client has no published-assets
+// read), so an asset with an unpublished file replacement links its draft file.
 async function resolveAssetUrls(env: Env, assetIds: string[]): Promise<Map<string, string>> {
   const urls = new Map<string, string>();
+  if (!assetIds.length) return urls;
   const unique = [...new Set(assetIds)];
   for (let i = 0; i < unique.length; i += PAGE_SIZE) {
     const res = await env.cma.asset.getMany({ ...ids(env), query: { 'sys.id[in]': unique.slice(i, i + PAGE_SIZE).join(','), limit: PAGE_SIZE } });
@@ -103,16 +108,11 @@ async function resolveAssetUrls(env: Env, assetIds: string[]): Promise<Map<strin
   return urls;
 }
 
-// Published entries as their *published* snapshot (CMA /public/entries), so a backfill never
-// syncs unpublished draft edits.
-export async function listPublishedEntries(env: Env, contentTypeId: string): Promise<EntryLike[]> {
-  const out: EntryLike[] = [];
-  for (let skip = 0; ; skip += PAGE_SIZE) {
-    const page = await env.cma.entry.getPublished({ ...ids(env), query: { content_type: contentTypeId, limit: PAGE_SIZE, skip } });
-    out.push(...page.items);
-    if (page.items.length < PAGE_SIZE) break;
-  }
-  return out;
+// One page of published entries as their *published* snapshot (CMA /public/entries), so a
+// backfill never syncs unpublished draft edits. Ordered by id so pages are stable across calls.
+export async function listPublishedEntries(env: Env, contentTypeId: string, skip: number, limit: number): Promise<{ items: EntryLike[]; total: number }> {
+  const page = await env.cma.entry.getPublished({ ...ids(env), query: { content_type: contentTypeId, order: 'sys.id', limit, skip } });
+  return { items: page.items, total: page.total ?? page.items.length };
 }
 
 export type Sessions = { core: SfSession; cdp?: CdpSession };
@@ -131,9 +131,16 @@ export type EntryResult = {
 
 export type SyncBatch = { upserts: EntryLike[]; retireEntryIds: string[] };
 
-export async function syncEntries(env: Env, sf: SfParams, linkage: Linkage, batch: SyncBatch, sessions?: Sessions): Promise<EntryResult[]> {
+export async function syncEntries(
+  env: Env,
+  sf: SfParams,
+  linkage: Linkage,
+  batch: SyncBatch,
+  sessions?: Sessions,
+  knownLocales?: LocaleLike[]
+): Promise<EntryResult[]> {
   const s = sessions ?? (await openSessions(sf, linkage));
-  const locales = await loadLocales(env);
+  const locales = knownLocales ?? (await loadLocales(env));
   const masterLocale = locales.find((l) => l.default)?.code ?? 'en-US';
   const assetUrls = await resolveAssetUrls(env, batch.upserts.flatMap((e) => collectAssetIds(e, linkage)));
   const results: EntryResult[] = [];

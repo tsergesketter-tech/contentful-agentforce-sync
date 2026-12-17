@@ -84,7 +84,7 @@ uses.
 app/                         Contentful app (Vite + React + Functions)
   functions/
     agentforceContentSync.ts App Event Handler: Entry.publish / unpublish / delete
-    backfillContentType.ts   App Action: sync every published entry of a linked type (25 per call, continues with skip)
+    backfillContentType.ts   App Action: sync every published entry of a linked type, one page per call (5 with Knowledge, ≤50 Data 360-only), continues with skip
     provisionAgentforce.ts   App Action: idempotent status/provision checklist for the Salesforce side
     searchKnowledge.ts       App Action: the retriever's hybrid search (Page "Test retrieval") + per-type index coverage
     lib/render.ts            entry → per-locale article (title, summary, HTML, text, URL, brand, tags)
@@ -225,6 +225,18 @@ Open the app's page:
 
 ## Behavior notes and gotchas
 
+- **One org per installation, and one installation per org.** Data 360 record ids
+  (`{entryId}_{locale}`) and Knowledge articles (`Contentful_Entry_Id__c`) are keyed by entry id
+  only, and environments cloned from `master` keep the same entry ids. Installing the app in a
+  second environment (or a second space) against the same org writes into the same rows and
+  articles: a publish in `staging` overwrites the live Knowledge article. Point non-master
+  environments at a sandbox org.
+- **Changing orgs.** Client id and secret are secret parameters and a blank field keeps the saved
+  value. The config screen requires both again when the instance URL changes; otherwise the old
+  org's client id fails with `invalid_client_id`.
+- **Deactivating or unlinking** stops syncing; it doesn't remove rows or archive articles that
+  were already synced.
+
 - **Knowledge versioning.** Every publish creates a new major version of the article.
   Unpublishing or deleting the entry archives the article in all languages. Re-publishing an
   archived entry restores it (`editArchivedArticle`) and publishes a new version, keeping the same
@@ -237,14 +249,21 @@ Open the app's page:
   a chunk DMO field returns 400.
 - **Search index REST.** Use the minimal create body, as in `createSearchIndex`. Sending explicit
   `indexConfiguration` plus `vectorEmbeddingRelatedFields` returns 500 or hangs.
-- **Function timeout.** Functions have about 30 s. Listing data streams can take longer than that
-  in large orgs, so the status check reads the DLO's `lastRefreshedDate` instead. Backfill runs 25
-  entries per call (one Apex transaction each) and the Page continues with `skip`.
+- **Function limits.** A Function invocation gets about 30 s and fails at about **20 outbound
+  requests** (Contentful's cap; CMA calls through `context.cma` count). So:
+  - Backfill syncs one page per call: 5 entries when Knowledge is on (one Apex transaction each),
+    otherwise up to 50 entries / ~200 rows. The Page keeps calling with `skip`. Only the last page
+    sets the linkage `ready`, and only if no page of that run failed.
+  - The publish handler writes the linkage only when its status changes, so a bulk publish
+    doesn't race on the linkage entry.
+  - A first Provision stops after creating the data stream; run it again to continue.
+  - The data stream is found through SOQL on `DataStream` (name contains `ContentfulKnowledge`),
+    not by listing `/data-streams`, which is slow and stops at 200 streams.
 - **Rate limits.** `context.cma` doesn't retry 429s. `lib/sync.ts` wraps it with backoff.
 
 ## Tests
 
 ```bash
-cd app && npm run typecheck && npx vitest run      # render.ts: rich text, locale selection, fallbacks
+cd app && npm run typecheck && npx vitest run      # render.ts (rich text, locales, fallbacks), backfill page sizes
 sf apex run test -o <org> -n ContentfulKnowledgeSyncTest -r human -w 10
 ```

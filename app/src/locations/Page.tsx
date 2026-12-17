@@ -162,7 +162,8 @@ const Page = () => {
     let synced = 0;
     let rows = 0;
     const problems: string[] = [];
-    while (skip !== null) {
+    for (let round = 0; skip !== null; round++) {
+      if (round >= 400) throw new Error(`Backfill stopped after ${round} pages; run it again to continue.`);
       const res: any = await callAppAction(cma, ids, 'backfillContentType', { linkageEntryId, skip: String(skip) });
       synced += res.synced;
       rows += res.rows;
@@ -210,10 +211,12 @@ const Page = () => {
     setBusy('save');
     setMessage(null);
     try {
-      const fields: Record<string, { 'en-US': unknown }> = {};
+      // Linkage fields aren't localized; they live under the space's default locale.
+      const loc = sdk.locales.default;
+      const fields: Record<string, Record<string, unknown>> = {};
       for (const [k, v] of Object.entries(draft)) {
         if (v === undefined || v === '') continue;
-        fields[k] = { 'en-US': v };
+        fields[k] = { [loc]: v };
       }
       let entry: any;
       if (editingId) {
@@ -221,7 +224,7 @@ const Page = () => {
         const keep = Object.fromEntries(['status', 'lastError', 'lastSyncedAt'].filter((k) => current.fields[k]).map((k) => [k, current.fields[k]]));
         entry = await cma.entry.update({ entryId: editingId }, { ...current, fields: { ...keep, ...fields } });
       } else {
-        entry = await cma.entry.create({ contentTypeId: LINKAGE_CONTENT_TYPE }, { fields: { ...fields, status: { 'en-US': 'pending' } } });
+        entry = await cma.entry.create({ contentTypeId: LINKAGE_CONTENT_TYPE }, { fields: { ...fields, status: { [loc]: 'pending' } } });
       }
       await cma.entry.publish({ entryId: entry.sys.id }, entry);
       setDraft(null);

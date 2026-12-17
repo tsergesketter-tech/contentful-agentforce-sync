@@ -48,11 +48,18 @@ export const handler: FunctionEventHandler<FunctionTypeEnum.AppEventHandler> = a
     });
     console.log(`synced ${eventType} ${contentTypeId}/${entryId}`, JSON.stringify(results));
     const err = firstError(results);
-    await updateLinkageFields(env, linkage.entryId, {
-      lastSyncedAt: new Date().toISOString(),
-      lastError: err ? `${eventType} ${entryId}: ${err}`.slice(0, 5000) : '',
-      ...(err ? { status: 'error' } : linkage.status !== 'ready' ? { status: 'ready' } : {}),
-    });
+    // Write the linkage only when its status changes. A bulk publish runs one handler per entry
+    // at once; a write on every success made them race on the same entry version (and cost 2 of
+    // the ~20 requests a Function may make).
+    if (err) {
+      await updateLinkageFields(env, linkage.entryId, {
+        status: 'error',
+        lastError: `${eventType} ${entryId}: ${err}`.slice(0, 5000),
+        lastSyncedAt: new Date().toISOString(),
+      });
+    } else if (linkage.status !== 'ready') {
+      await updateLinkageFields(env, linkage.entryId, { status: 'ready', lastError: '', lastSyncedAt: new Date().toISOString() });
+    }
   } catch (err) {
     const message = `${eventType} ${entryId}: ${(err as Error).message}`;
     console.error('Agentforce sync failed', message);

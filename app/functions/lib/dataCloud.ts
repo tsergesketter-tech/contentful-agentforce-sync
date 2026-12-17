@@ -168,15 +168,17 @@ export async function createDlo(session: SfSession, dataSpace: string): Promise<
   });
 }
 
-// The stream's name gets an auto suffix, so find it by the DLO it feeds.
+// The stream is named "{connection label}-ContentfulKnowledge". Listing /data-streams takes
+// ~0.3–0.6 s per stream and stops at 200 (this demo org has 259), which both times the Function
+// out and can miss the stream and create a twin. So candidates come from SOQL, then each is read.
 export async function findDataStream(session: SfSession): Promise<any | null> {
-  const res = await sfFetch(session, `${ssot(session)}/data-streams?limit=200`);
-  const list: any[] = res?.dataStreams ?? [];
-  return (
-    list.find((d) => d?.dataLakeObjectInfo?.name === DC_NAMES.dloName) ??
-    list.find((d) => String(d?.name ?? '').includes(`_${DC_NAMES.objectName}_`)) ??
-    null
-  );
+  const q = `SELECT Id FROM DataStream WHERE Name LIKE '%${DC_NAMES.objectName}%' LIMIT 10`;
+  const res = await sfFetch(session, `${session.instanceUrl}/services/data/${SSOT_API_VERSION}/query?q=${encodeURIComponent(q)}`);
+  for (const r of res?.records ?? []) {
+    const d = await sfFetch(session, `${ssot(session)}/data-streams/${r.Id}`).catch(() => null);
+    if (d?.dataLakeObjectInfo?.name === DC_NAMES.dloName) return d;
+  }
+  return null;
 }
 
 export async function createDataStream(session: SfSession, connectionDevName: string): Promise<any> {

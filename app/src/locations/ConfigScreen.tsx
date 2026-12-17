@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfigAppSDK } from '@contentful/app-sdk';
 import { useSDK } from '@contentful/react-apps-toolkit';
 import { Box, Flex, Form, FormControl, Heading, Note, Paragraph, TextInput } from '@contentful/f36-components';
@@ -18,8 +18,22 @@ const SECRET_HELP = "Secret — can't be displayed once saved. Leave blank to ke
 const ConfigScreen = () => {
   const [parameters, setParameters] = useState<AppInstallationParameters>(DEFAULTS);
   const sdk = useSDK<ConfigAppSDK>();
+  const savedInstanceUrl = useRef<string | undefined>(undefined);
 
   const onConfigure = useCallback(async () => {
+    // Blank secrets keep the saved ones, so pointing the app at another org with blank fields
+    // would keep the old org's client id and fail with invalid_client_id. Require both.
+    const norm = (u?: string) => (u ?? '').trim().replace(/\/+$/, '').toLowerCase();
+    const orgChanged = savedInstanceUrl.current !== undefined && norm(savedInstanceUrl.current) !== norm(parameters.SF_INSTANCE_URL);
+    const firstInstall = savedInstanceUrl.current === undefined;
+    if ((orgChanged || firstInstall) && (!parameters.SF_CLIENT_ID || !parameters.SF_CLIENT_SECRET)) {
+      sdk.notifier.error(
+        orgChanged
+          ? 'The Salesforce instance URL changed: enter that org\'s client ID and client secret too.'
+          : 'Enter the External Client App client ID and client secret.'
+      );
+      return false;
+    }
     const currentState = await sdk.app.getCurrentState();
     // Secret params never come back from getParameters(); drop blanks so untouched secrets survive.
     const toSubmit = Object.fromEntries(Object.entries(parameters).filter(([, v]) => v !== '' && v !== undefined));
@@ -33,7 +47,11 @@ const ConfigScreen = () => {
   useEffect(() => {
     (async () => {
       const current = await sdk.app.getParameters<AppInstallationParameters>();
-      if (current) setParameters({ ...DEFAULTS, ...current });
+      if (current) {
+        savedInstanceUrl.current = current.SF_INSTANCE_URL ?? '';
+        // Secret params come back masked; start them blank so a save keeps them unless retyped.
+        setParameters({ ...DEFAULTS, ...current, SF_CLIENT_ID: '', SF_CLIENT_SECRET: '' });
+      }
       sdk.app.setReady();
     })();
   }, [sdk]);

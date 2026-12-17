@@ -109,7 +109,10 @@ export const handler: FunctionEventHandler<FunctionTypeEnum.AppActionCall> = asy
       const existing = await dc.findDataStream(session);
       if (existing) return `${existing.name} exists, waiting for its first refresh`;
       const s = await dc.createDataStream(session, connection!.name);
-      return `${s?.name ?? ''} — rows pushed before its first refresh are dropped; run Backfill after a minute`;
+      // A first run creates ~12 objects; stop here so it stays under the ~20 requests a Function
+      // may make. The next run continues from the DMO.
+      blocked = true;
+      return `${s?.name ?? ''} — run Provision again to continue. Rows pushed before its first refresh are dropped, so backfill after a minute`;
     }
   );
   await step(
