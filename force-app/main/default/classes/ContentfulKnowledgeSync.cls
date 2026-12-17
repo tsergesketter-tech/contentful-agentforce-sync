@@ -13,6 +13,8 @@
  *                   Each other language: open/submit a translation draft, write, complete.
  *                   Online translations for languages no longer in the request are removed.
  *   action=archive  archive the online article (all languages) and drop any open drafts.
+ *   action=archiveType  archive up to `limit` (default 20) articles of `contentType`, for an
+ *                   unlinked content type. `more` = true while some are left; call again.
  *
  * Articles are found by Contentful_Entry_Id__c on the master version (not unique: Knowledge copies
  * it onto every version and translation). Contentful stays the source of truth: any edit made in
@@ -34,7 +36,8 @@ global with sharing class ContentfulKnowledgeSync {
     }
 
     global class SyncRequest {
-        public String action;          // upsert | archive
+        public String action;          // upsert | archive | archiveType
+        public Integer limitCount;     // archiveType page size (JSON key "limit" is reserved in Apex)
         public String entryId;
         public String contentType;
         public String brand;
@@ -54,6 +57,8 @@ global with sharing class ContentfulKnowledgeSync {
         public String knowledgeArticleId;
         public String articleNumber;
         public String masterVersionId;
+        public Boolean more = false;
+        public Integer archived = 0;
         public Map<String, String> languages = new Map<String, String>();
         public List<String> errors = new List<String>();
     }
@@ -92,6 +97,7 @@ global with sharing class ContentfulKnowledgeSync {
     }
 
     public static SyncResponse handle(SyncRequest req) {
+        if (req.action == 'archiveType') return archiveType(req);
         if (String.isBlank(req.entryId)) throw new SyncException('entryId is required');
         if (req.action == 'archive') return archive(req);
         if (req.action == 'upsert') return publishEntry(req);
@@ -251,6 +257,41 @@ global with sharing class ContentfulKnowledgeSync {
         } else {
             out.languages.put('*', drafts.isEmpty() ? 'already archived' : 'draft deleted');
         }
+        return out;
+    }
+
+    // Archive one page of a content type's articles (online, or never-published drafts). Each
+    // archive runs ~3 queries, so a page of 20 stays well inside the 100-query limit.
+    static SyncResponse archiveType(SyncRequest req) {
+        if (String.isBlank(req.contentType)) throw new SyncException('contentType is required');
+        Integer pageSize = req.limitCount == null || req.limitCount < 1 ? 20 : Math.min(req.limitCount, 25);
+        SyncResponse out = new SyncResponse();
+        out.action = 'archiveType';
+        List<String> entryIds = new List<String>();
+        Integer fetchRows = pageSize * 2; // a draft beside an online version is a second row
+        for (Knowledge__kav k : [
+            SELECT Contentful_Entry_Id__c FROM Knowledge__kav
+            WHERE Contentful_Content_Type__c = :req.contentType AND IsMasterLanguage = true
+            AND PublishStatus IN ('Online', 'Draft') AND Contentful_Entry_Id__c != null
+            ORDER BY Contentful_Entry_Id__c LIMIT :fetchRows
+        ]) {
+            if (!entryIds.contains(k.Contentful_Entry_Id__c)) entryIds.add(k.Contentful_Entry_Id__c);
+        }
+        out.more = entryIds.size() > pageSize;
+        while (entryIds.size() > pageSize) entryIds.remove(entryIds.size() - 1);
+        for (String entryId : entryIds) {
+            SyncRequest one = new SyncRequest();
+            one.action = 'archive';
+            one.entryId = entryId;
+            try {
+                SyncResponse r = archive(one);
+                out.languages.put(entryId, r.languages.get('*'));
+                out.archived++;
+            } catch (Exception e) {
+                out.errors.add(entryId + ': ' + e.getMessage());
+            }
+        }
+        out.ok = out.errors.isEmpty();
         return out;
     }
 

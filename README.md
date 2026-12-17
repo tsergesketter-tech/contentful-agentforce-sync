@@ -84,7 +84,7 @@ uses.
 app/                         Contentful app (Vite + React + Functions)
   functions/
     agentforceContentSync.ts App Event Handler: Entry.publish / unpublish / delete
-    backfillContentType.ts   App Action: sync every published entry of a linked type, one page per call (5 with Knowledge, ≤50 Data 360-only), continues with skip
+    backfillContentType.ts   App Action: operation=sync (default) syncs every published entry of a linked type, one page per call (5 with Knowledge, ≤50 Data 360-only), continues with skip; operation=remove takes a type out of Salesforce
     provisionAgentforce.ts   App Action: idempotent status/provision checklist for the Salesforce side
     searchKnowledge.ts       App Action: the retriever's hybrid search (Page "Test retrieval") + per-type index coverage
     lib/render.ts            entry → per-locale article (title, summary, HTML, text, URL, brand, tags)
@@ -225,18 +225,23 @@ Open the app's page:
 
 ## Behavior notes and gotchas
 
-- **One org per installation, and one installation per org.** Data 360 record ids
-  (`{entryId}_{locale}`) and Knowledge articles (`Contentful_Entry_Id__c`) are keyed by entry id
-  only, and environments cloned from `master` keep the same entry ids. Installing the app in a
-  second environment (or a second space) against the same org writes into the same rows and
-  articles: a publish in `staging` overwrites the live Knowledge article. Point non-master
-  environments at a sandbox org.
+- **One environment writes to an org.** Data 360 record ids (`{entryId}_{locale}`) and Knowledge
+  articles (`Contentful_Entry_Id__c`) are keyed by entry id. A cloned environment keeps the entry
+  ids *and* the app installation, so a publish in `staging` would overwrite the live article. The
+  config screen stores the environment it was saved in (`SYNC_ENVIRONMENT`, the alias name when
+  opened through one). The publish handler, Backfill and Remove only run there, or in the
+  environment its alias currently points to, so alias swaps keep working. A clone shows a warning
+  and doesn't sync. To sync it anyway, save its config, which asks for credentials again: point it
+  at a sandbox org. Installs saved before this existed sync from anywhere until the config is
+  saved once.
 - **Changing orgs.** Client id and secret are secret parameters and a blank field keeps the saved
   value. The config screen requires both again when the instance URL changes; otherwise the old
   org's client id fails with `invalid_client_id`.
-- **Deactivating or unlinking** stops syncing; it doesn't remove rows or archive articles that
-  were already synced.
-
+- **Removing content.** *Remove from Salesforce* on a linkage deactivates it, then archives the
+  type's Knowledge articles (20 per call, via Apex `archiveType`) and deletes its Data 360 rows
+  (200 per call, found with `query-sql` on the DMO). Saving a linkage with a target turned off,
+  or with Active unticked, offers the same for those targets. The search index drops deleted rows
+  on its next refresh.
 - **Knowledge versioning.** Every publish creates a new major version of the article.
   Unpublishing or deleting the entry archives the article in all languages. Re-publishing an
   archived entry restores it (`editArchivedArticle`) and publishes a new version, keeping the same

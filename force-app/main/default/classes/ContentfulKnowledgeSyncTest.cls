@@ -154,4 +154,35 @@ private class ContentfulKnowledgeSyncTest {
         System.assertEquals('how-to-descale-abc-1', ContentfulKnowledgeSync.urlNameFor('How to: Descale!', 'abc.1'));
         System.assertEquals('abc', ContentfulKnowledgeSync.urlNameFor('', 'abc'));
     }
+
+    @IsTest
+    static void archiveTypeArchivesEveryArticleOfTheType() {
+        ContentfulKnowledgeSync.handle(request('upsert', '<p>v1</p>'));
+        ContentfulKnowledgeSync.SyncRequest other = request('upsert', '<p>other</p>');
+        other.entryId = 'cfEntry456';
+        other.contentType = 'guide';
+        ContentfulKnowledgeSync.handle(other);
+
+        ContentfulKnowledgeSync.SyncRequest r = new ContentfulKnowledgeSync.SyncRequest();
+        r.action = 'archiveType';
+        r.contentType = 'faq';
+        ContentfulKnowledgeSync.SyncResponse res = ContentfulKnowledgeSync.handle(r);
+        System.assert(res.ok, String.join(res.errors, '; '));
+        System.assertEquals(1, res.archived);
+        System.assertEquals(false, res.more);
+        System.assertEquals(0, [SELECT COUNT() FROM Knowledge__kav WHERE Contentful_Entry_Id__c = 'cfEntry123' AND PublishStatus = 'Online']);
+        System.assertEquals(1, [SELECT COUNT() FROM Knowledge__kav WHERE Contentful_Entry_Id__c = 'cfEntry456' AND PublishStatus = 'Online']);
+    }
+
+    @IsTest
+    static void archiveTypeRequiresContentType() {
+        ContentfulKnowledgeSync.SyncRequest r = new ContentfulKnowledgeSync.SyncRequest();
+        r.action = 'archiveType';
+        try {
+            ContentfulKnowledgeSync.handle(r);
+            System.assert(false, 'expected an exception');
+        } catch (ContentfulKnowledgeSync.SyncException e) {
+            System.assert(e.getMessage().contains('contentType'));
+        }
+    }
 }

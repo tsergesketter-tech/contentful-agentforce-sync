@@ -61,7 +61,7 @@
     {
       "id": "backfillContentType",
       "name": "Backfill Content Type",
-      "description": "Syncs every published entry of a linked content type.",
+      "description": "Syncs every published entry of a linked content type (operation=sync), or removes the type from Salesforce (operation=remove).",
       "type": "function-invocation",
       "functionId": "backfillContentType",
       "category": "Custom",
@@ -75,6 +75,18 @@
         {
           "id": "skip",
           "name": "Skip (continue a large backfill)",
+          "type": "Symbol",
+          "required": false
+        },
+        {
+          "id": "operation",
+          "name": "Operation (sync | remove)",
+          "type": "Symbol",
+          "required": false
+        },
+        {
+          "id": "targets",
+          "name": "Remove targets (dataCloud,knowledge)",
           "type": "Symbol",
           "required": false
         }

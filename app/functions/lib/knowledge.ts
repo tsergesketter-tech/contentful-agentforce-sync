@@ -65,3 +65,8 @@ async function callEndpoint(session: SfSession, body: Record<string, unknown>): 
     throw e;
   }
 }
+
+// Archives one page (up to 20) of a content type's articles; `more` while some are left.
+export async function archiveContentType(session: SfSession, contentType: string): Promise<KnowledgeResult & { more: boolean; archived: number }> {
+  return callEndpoint(session, { action: 'archiveType', contentType, limitCount: 20 }) as Promise<KnowledgeResult & { more: boolean; archived: number }>;
+}

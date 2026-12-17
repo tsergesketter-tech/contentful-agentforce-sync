@@ -48,6 +48,9 @@ const Page = () => {
   const sdk = useSDK<PageAppSDK>();
   const ids = useMemo(() => ({ spaceId: sdk.ids.space, environmentId: sdk.ids.environmentAlias ?? sdk.ids.environment, appDefinitionId: sdk.ids.app! }), [sdk]);
   const cma = sdk.cma;
+  const syncEnvironment = ((sdk.parameters.installation ?? {}) as { SYNC_ENVIRONMENT?: string }).SYNC_ENVIRONMENT;
+  const thisEnvironment = sdk.ids.environmentAlias ?? sdk.ids.environment;
+  const environmentMismatch = !!syncEnvironment && syncEnvironment !== thisEnvironment && syncEnvironment !== sdk.ids.environment;
 
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [provisioning, setProvisioning] = useState<string | null>(null);
@@ -206,6 +209,72 @@ const Page = () => {
     }
   }
 
+  // Archive a type's Knowledge articles and/or delete its Data 360 rows, page by page.
+  async function removeFromSalesforce(l: Linkage, targets: ('dataCloud' | 'knowledge')[]) {
+    let skip: number | null = 0;
+    let archived = 0;
+    let deleted = 0;
+    const problems: string[] = [];
+    for (let round = 0; skip !== null; round++) {
+      if (round >= 200) throw new Error(`Removal stopped after ${round} rounds; run it again to continue.`);
+      const res: any = await callAppAction(cma, ids, 'backfillContentType', {
+        linkageEntryId: l.entryId,
+        operation: 'remove',
+        targets: targets.join(','),
+        skip: String(skip),
+      });
+      archived += res.archived ?? 0;
+      deleted += res.deleted ?? 0;
+      problems.push(...(res.errors ?? []));
+      skip = res.nextSkip;
+    }
+    const parts = [targets.includes('knowledge') && `archived ${archived} Knowledge article(s)`, targets.includes('dataCloud') && `deleted ${deleted} Data 360 row(s)`].filter(Boolean);
+    return { text: `${ctById.get(l.contentTypeId)?.name ?? l.contentTypeId}: ${parts.join(', ')}. The search index drops deleted rows on its next refresh.`, problems };
+  }
+
+  async function confirmRemove(l: Linkage, targets: ('dataCloud' | 'knowledge')[], extra = '') {
+    const what = targets.map((t) => (t === 'knowledge' ? 'archive its Knowledge articles' : 'delete its Data 360 rows')).join(' and ');
+    return sdk.dialogs.openConfirm({
+      title: `Remove ${ctById.get(l.contentTypeId)?.name ?? l.contentTypeId} from Salesforce?`,
+      message: `This will ${what}.${extra} Contentful entries aren't changed.`,
+      intent: 'negative',
+      confirmLabel: 'Remove',
+      cancelLabel: 'Keep',
+    });
+  }
+
+  async function runRemove(l: Linkage, targets: ('dataCloud' | 'knowledge')[]) {
+    setBusy(`remove:${l.entryId}`);
+    try {
+      const r = await removeFromSalesforce(l, targets);
+      setMessage(r.problems.length ? { variant: 'negative', text: `${r.text} Problems: ${r.problems.join(' | ')}` } : { variant: 'positive', text: r.text });
+    } catch (e) {
+      setMessage({ variant: 'negative', text: (e as Error).message });
+    } finally {
+      setBusy(null);
+      loadLinkages();
+      loadCoverage();
+    }
+  }
+
+  // The Remove button: deactivate first so a publish doesn't bring the content straight back.
+  async function unlink(l: Linkage) {
+    const targets = (['dataCloud', 'knowledge'] as const).filter((t) => (t === 'dataCloud' ? l.syncDataCloud : l.syncKnowledge));
+    const both: ('dataCloud' | 'knowledge')[] = targets.length ? [...targets] : ['dataCloud', 'knowledge'];
+    if (!(await confirmRemove(l, both, ' The linkage is deactivated first, so publishing stops syncing this type.'))) return;
+    setMessage(null);
+    try {
+      const current: any = await cma.entry.get({ entryId: l.entryId });
+      const loc = sdk.locales.default;
+      const updated = await cma.entry.update({ entryId: l.entryId }, { ...current, fields: { ...current.fields, isActive: { [loc]: false } } });
+      await cma.entry.publish({ entryId: l.entryId }, updated);
+    } catch (e) {
+      setMessage({ variant: 'negative', text: `Couldn't deactivate the linkage: ${(e as Error).message}` });
+      return;
+    }
+    await runRemove(l, both);
+  }
+
   async function save() {
     if (!draft) return;
     setBusy('save');
@@ -218,6 +287,7 @@ const Page = () => {
         if (v === undefined || v === '') continue;
         fields[k] = { [loc]: v };
       }
+      const before = editingId ? linkages.find((l) => l.entryId === editingId) : undefined;
       let entry: any;
       if (editingId) {
         const current: any = await cma.entry.get({ entryId: editingId });
@@ -226,11 +296,23 @@ const Page = () => {
       } else {
         entry = await cma.entry.create({ contentTypeId: LINKAGE_CONTENT_TYPE }, { fields: { ...fields, status: { [loc]: 'pending' } } });
       }
-      await cma.entry.publish({ entryId: entry.sys.id }, entry);
+      const published = await cma.entry.publish({ entryId: entry.sys.id }, entry);
       setDraft(null);
       setEditingId(null);
       await loadLinkages();
-      await backfill([parseLinkage(entry)], entry.sys.id);
+      const saved = parseLinkage(published);
+      // Targets that were on and aren't any more (all of them when deactivated) keep their
+      // content in Salesforce unless removed.
+      const turnedOff = before
+        ? (['dataCloud', 'knowledge'] as const).filter((t) => {
+            const was = t === 'dataCloud' ? before.syncDataCloud : before.syncKnowledge;
+            const now = saved.isActive && (t === 'dataCloud' ? saved.syncDataCloud : saved.syncKnowledge);
+            return before.isActive && was && !now;
+          })
+        : [];
+      if (turnedOff.length && (await confirmRemove(saved, [...turnedOff]))) await runRemove(saved, [...turnedOff]);
+      if (saved.isActive && (saved.syncDataCloud || saved.syncKnowledge)) await backfill([saved], entry.sys.id);
+      else setBusy(null);
     } catch (e) {
       setMessage({ variant: 'negative', text: (e as Error).message });
       setBusy(null);
@@ -261,6 +343,25 @@ const Page = () => {
         grounds Agentforce. <b>Knowledge</b> creates one article per entry, with one translation per locale, for service reps and Service
         Replies. Every publish, unpublish or delete syncs automatically.
       </Paragraph>
+
+      {environmentMismatch && (
+        <Box marginTop="spacingM">
+          <Note variant="warning" title={`This environment (${thisEnvironment}) doesn't sync`}>
+            The installation was configured in <b>{syncEnvironment}</b>, and this one was probably cloned from it. Publishing here doesn't
+            reach Salesforce, so it can't overwrite records that {syncEnvironment} owns. To sync this environment, save the app configuration
+            here with the credentials of a separate (sandbox) org.
+          </Note>
+        </Box>
+      )}
+
+      {!syncEnvironment && (
+        <Box marginTop="spacingM">
+          <Note variant="primary">
+            Open the app configuration and click Save once (no need to re-enter credentials). That binds syncing to <b>{thisEnvironment}</b>,
+            so an environment cloned from it can't overwrite the same Salesforce records.
+          </Note>
+        </Box>
+      )}
 
       <Heading as="h2" marginTop="spacingL">
         Salesforce setup
@@ -354,8 +455,23 @@ const Page = () => {
                     <Button size="small" onClick={() => startEdit(l)}>
                       Edit
                     </Button>
-                    <Button size="small" variant="secondary" onClick={() => backfill([l], l.entryId)} isLoading={busy === l.entryId} isDisabled={!!busy}>
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      onClick={() => backfill([l], l.entryId)}
+                      isLoading={busy === l.entryId}
+                      isDisabled={!!busy || !l.isActive || environmentMismatch}
+                    >
                       Backfill
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="negative"
+                      onClick={() => unlink(l)}
+                      isLoading={busy === `remove:${l.entryId}`}
+                      isDisabled={!!busy || environmentMismatch}
+                    >
+                      Remove from Salesforce
                     </Button>
                   </Flex>
                 </Table.Cell>

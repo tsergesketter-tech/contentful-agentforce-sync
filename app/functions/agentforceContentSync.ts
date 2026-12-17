@@ -9,7 +9,7 @@
 import type { AppEventRequest, FunctionEventContext, FunctionEventHandler, FunctionTypeEnum } from '@contentful/node-apps-toolkit';
 import type { EntryLike } from './lib/render';
 import { missingSfParams, readSfParams } from './lib/sfAuth';
-import { envOf, findActiveLinkage, firstError, syncEntries, updateLinkageFields } from './lib/sync';
+import { environmentBlocked, envOf, findActiveLinkage, firstError, syncEntries, updateLinkageFields } from './lib/sync';
 
 // `X-Contentful-Topic: ContentManagement.Entry.publish` -> "publish"
 function extractEventType(headers: Record<string, string | string[] | undefined> | undefined): string {
@@ -38,6 +38,11 @@ export const handler: FunctionEventHandler<FunctionTypeEnum.AppEventHandler> = a
   const missing = missingSfParams(sf);
   if (missing) {
     console.error(missing);
+    return;
+  }
+  const blocked = await environmentBlocked(env, sf.syncEnvironment);
+  if (blocked) {
+    console.log(`skipped ${eventType} ${contentTypeId}/${entryId}: ${blocked}`);
     return;
   }
 

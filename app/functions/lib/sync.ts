@@ -57,6 +57,17 @@ export function retryRateLimits<T extends object>(client: T, delays = RATE_LIMIT
 
 const ids = (env: Env) => ({ spaceId: env.spaceId, environmentId: env.environmentId });
 
+// Rows and articles are keyed by entry id, and a cloned environment keeps entry ids and the app
+// installation. So only the environment the app was configured in (directly, or through the
+// alias it was configured under) writes to Salesforce. Returns why not, or null when allowed.
+// Costs one CMA call, only when the ids differ.
+export async function environmentBlocked(env: Env, syncEnvironment: string): Promise<string | null> {
+  if (!syncEnvironment || syncEnvironment === env.environmentId) return null;
+  const alias = await env.cma.environmentAlias.get({ spaceId: env.spaceId, environmentAliasId: syncEnvironment }).catch(() => null);
+  if (alias?.environment?.sys?.id === env.environmentId) return null;
+  return `This app installation syncs from environment "${syncEnvironment}", not "${env.environmentId}" (a cloned environment would overwrite the same Salesforce records). To sync this environment, open the app configuration here and save it, pointing at its own Salesforce org.`;
+}
+
 export async function loadLocales(env: Env): Promise<LocaleLike[]> {
   const res = await env.cma.locale.getMany({ ...ids(env), query: { limit: 100 } });
   return res.items.map((l: any) => ({ code: l.code, fallbackCode: l.fallbackCode, default: l.default }));

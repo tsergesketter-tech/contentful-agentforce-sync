@@ -343,3 +343,16 @@ export async function createRetriever(session: SfSession, searchIndexId: string,
     },
   });
 }
+
+// ---------------------------------------------------------------- removal
+
+const sqlString = (s: string) => `'${s.replace(/'/g, "''")}'`;
+
+// One page of a content type's record ids, from the DMO (query-sql on the core session).
+// Ingestion API deletes land in the DMO minutes later, so callers page with `offset` rather
+// than re-querying until empty.
+export async function listRecordIds(session: SfSession, contentTypeId: string, offset: number, limit: number): Promise<string[]> {
+  const sql = `select RecordId__c from ${DC_NAMES.dmoName} where ContentType__c = ${sqlString(contentTypeId)} order by RecordId__c limit ${limit} offset ${offset}`;
+  const res = await sfFetch(session, `${ssot(session)}/query-sql`, { method: 'POST', body: { sql } });
+  return (res?.data ?? []).map((row: any[]) => String(row[0]));
+}

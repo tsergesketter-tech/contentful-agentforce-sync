@@ -10,6 +10,8 @@ export interface AppInstallationParameters {
   SF_CLIENT_SECRET?: string;
   D360_INGEST_SOURCE_NAME?: string;
   D360_DATASPACE?: string;
+  // Set on save: the environment (alias if opened through one) allowed to write to the org.
+  SYNC_ENVIRONMENT?: string;
 }
 
 const DEFAULTS: AppInstallationParameters = { D360_INGEST_SOURCE_NAME: 'Contentful', D360_DATASPACE: 'default' };
@@ -19,6 +21,7 @@ const ConfigScreen = () => {
   const [parameters, setParameters] = useState<AppInstallationParameters>(DEFAULTS);
   const sdk = useSDK<ConfigAppSDK>();
   const savedInstanceUrl = useRef<string | undefined>(undefined);
+  const thisEnvironment = sdk.ids.environmentAlias ?? sdk.ids.environment;
 
   const onConfigure = useCallback(async () => {
     // Blank secrets keep the saved ones, so pointing the app at another org with blank fields
@@ -26,19 +29,24 @@ const ConfigScreen = () => {
     const norm = (u?: string) => (u ?? '').trim().replace(/\/+$/, '').toLowerCase();
     const orgChanged = savedInstanceUrl.current !== undefined && norm(savedInstanceUrl.current) !== norm(parameters.SF_INSTANCE_URL);
     const firstInstall = savedInstanceUrl.current === undefined;
-    if ((orgChanged || firstInstall) && (!parameters.SF_CLIENT_ID || !parameters.SF_CLIENT_SECRET)) {
+    // A cloned environment arrives with the original's installation; binding it is deliberate.
+    const rebinding = !!parameters.SYNC_ENVIRONMENT && parameters.SYNC_ENVIRONMENT !== thisEnvironment;
+    if ((orgChanged || firstInstall || rebinding) && (!parameters.SF_CLIENT_ID || !parameters.SF_CLIENT_SECRET)) {
       sdk.notifier.error(
         orgChanged
           ? 'The Salesforce instance URL changed: enter that org\'s client ID and client secret too.'
-          : 'Enter the External Client App client ID and client secret.'
+          : rebinding
+            ? `This installation was configured in "${parameters.SYNC_ENVIRONMENT}". To sync "${thisEnvironment}" too, enter the client ID and secret of the org it should write to (ideally a sandbox).`
+            : 'Enter the External Client App client ID and client secret.'
       );
       return false;
     }
     const currentState = await sdk.app.getCurrentState();
     // Secret params never come back from getParameters(); drop blanks so untouched secrets survive.
     const toSubmit = Object.fromEntries(Object.entries(parameters).filter(([, v]) => v !== '' && v !== undefined));
+    toSubmit.SYNC_ENVIRONMENT = thisEnvironment;
     return { parameters: toSubmit, targetState: currentState };
-  }, [parameters, sdk]);
+  }, [parameters, sdk, thisEnvironment]);
 
   useEffect(() => {
     sdk.app.onConfigure(() => onConfigure());
@@ -97,6 +105,18 @@ const ConfigScreen = () => {
           <TextInput value={parameters.D360_DATASPACE ?? ''} onChange={set('D360_DATASPACE')} />
         </FormControl>
       </Form>
+      <Heading as="h3">Environment</Heading>
+      <Paragraph>
+        Syncs from <b>{thisEnvironment}</b>. Salesforce records are keyed by entry id, and a cloned environment keeps both the entry ids and
+        this installation, so an installation only writes from the environment it was saved in. Saving it in a cloned environment lets that
+        environment sync too: point it at a sandbox org, or it overwrites the same articles and rows.
+        {parameters.SYNC_ENVIRONMENT && parameters.SYNC_ENVIRONMENT !== thisEnvironment && (
+          <>
+            {' '}
+            <b>Currently bound to {parameters.SYNC_ENVIRONMENT}.</b>
+          </>
+        )}
+      </Paragraph>
       <Flex marginTop="spacingM">
         <Note variant="primary">Save with the button in the top bar.</Note>
       </Flex>

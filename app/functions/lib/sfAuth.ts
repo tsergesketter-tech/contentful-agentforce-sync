@@ -18,6 +18,9 @@ export type SfParams = {
   // Label of the Ingestion API connection (the {source} segment of /api/v1/ingest/sources/...).
   ingestSourceName: string;
   dataSpace: string;
+  // Environment (id or alias) the installation was configured in; the only one allowed to write
+  // to the org. Blank on installs saved before this existed.
+  syncEnvironment: string;
 };
 
 export function readSfParams(context: FunctionEventContext): SfParams {
@@ -28,6 +31,7 @@ export function readSfParams(context: FunctionEventContext): SfParams {
     clientSecret: p.SF_CLIENT_SECRET ?? '',
     ingestSourceName: p.D360_INGEST_SOURCE_NAME || 'Contentful',
     dataSpace: p.D360_DATASPACE || 'default',
+    syncEnvironment: (p.SYNC_ENVIRONMENT ?? '').trim(),
   };
 }
 

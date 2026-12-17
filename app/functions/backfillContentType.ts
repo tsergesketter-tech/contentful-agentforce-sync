@@ -9,10 +9,19 @@
  *
  * Status: the first page clears a stale error, any page that fails writes `error`, and only the
  * last page writes `ready`, and only if no earlier page of this run failed.
+ *
+ * `operation=remove` takes a content type out of Salesforce instead (after unlinking it or
+ * turning a target off): `targets` = "dataCloud,knowledge". Per call it archives up to 20
+ * Knowledge articles of the type (one Apex call) and deletes up to 200 Data 360 rows (found in the
+ * DMO, paged by `skip`). Call again while `more`.
  */
 import type { AppActionRequest, FunctionEventContext, FunctionEventHandler, FunctionTypeEnum } from '@contentful/node-apps-toolkit';
-import { missingSfParams, readSfParams } from './lib/sfAuth';
-import { envOf, firstError, listPublishedEntries, loadLinkage, loadLocales, openSessions, syncEntries, updateLinkageFields } from './lib/sync';
+import { deleteRows, listRecordIds } from './lib/dataCloud';
+import { archiveContentType } from './lib/knowledge';
+import { getCdpSession, getCoreSession, missingSfParams, readSfParams, type SfParams } from './lib/sfAuth';
+import type { Env } from './lib/sync';
+import type { Linkage } from './lib/linkage';
+import { environmentBlocked, envOf, firstError, listPublishedEntries, loadLinkage, loadLocales, openSessions, syncEntries, updateLinkageFields } from './lib/sync';
 
 // One Apex transaction (and one subrequest) per entry.
 const KNOWLEDGE_PAGE = 5;
@@ -24,7 +33,12 @@ export function pageSize(syncKnowledge: boolean, localeCount: number): number {
 }
 
 export const handler: FunctionEventHandler<FunctionTypeEnum.AppActionCall> = async (event: AppActionRequest, context: FunctionEventContext) => {
-  const { linkageEntryId, skip: rawSkip } = (event.body ?? {}) as { linkageEntryId?: string; skip?: string | number };
+  const { linkageEntryId, skip: rawSkip, operation = 'sync', targets } = (event.body ?? {}) as {
+    linkageEntryId?: string;
+    skip?: string | number;
+    operation?: string;
+    targets?: string;
+  };
   if (!linkageEntryId) return { ok: false, error: 'linkageEntryId is required' };
   const skip = Number(rawSkip ?? 0) || 0;
 
@@ -34,6 +48,9 @@ export const handler: FunctionEventHandler<FunctionTypeEnum.AppActionCall> = asy
     const sf = readSfParams(context);
     const missing = missingSfParams(sf);
     if (missing) return { ok: false, error: missing };
+    const blocked = await environmentBlocked(env, sf.syncEnvironment);
+    if (blocked) return { ok: false, error: blocked };
+    if (operation === 'remove') return await removeContentType(env, sf, linkage, skip, targets);
     if (!linkage.isActive) return { ok: false, error: 'This linkage is inactive.' };
 
     const locales = await loadLocales(env);
@@ -68,3 +85,43 @@ export const handler: FunctionEventHandler<FunctionTypeEnum.AppActionCall> = asy
     return { ok: false, error: message };
   }
 };
+
+const REMOVE_ROWS = 200;
+
+async function removeContentType(env: Env, sf: SfParams, linkage: Linkage, skip: number, targets = 'dataCloud,knowledge') {
+  const want = new Set(targets.split(',').map((t) => t.trim()));
+  const core = await getCoreSession(sf);
+  const errors: string[] = [];
+  let knowledgeMore = false;
+  let archived = 0;
+  let dataCloudMore = false;
+  let deleted = 0;
+
+  if (want.has('knowledge')) {
+    try {
+      const r = await archiveContentType(core, linkage.contentTypeId);
+      archived = r.archived ?? 0;
+      knowledgeMore = !!r.more;
+      errors.push(...(r.errors ?? []).map((e) => `Knowledge ${e}`));
+    } catch (e) {
+      errors.push(`Knowledge: ${(e as Error).message}`);
+    }
+  }
+  if (want.has('dataCloud')) {
+    try {
+      const rowIds = await listRecordIds(core, linkage.contentTypeId, skip, REMOVE_ROWS);
+      if (rowIds.length) deleted = await deleteRows(await getCdpSession(core), sf.ingestSourceName, rowIds);
+      dataCloudMore = rowIds.length === REMOVE_ROWS;
+    } catch (e) {
+      errors.push(`Data 360: ${(e as Error).message}`);
+    }
+  }
+  // Stop on errors rather than loop; the Page shows them and the user can run it again.
+  const more = !errors.length && (knowledgeMore || dataCloudMore);
+  if (errors.length) {
+    await updateLinkageFields(env, linkage.entryId, { status: 'error', lastError: `remove: ${errors.join('; ')}`.slice(0, 5000) });
+  } else if (!more) {
+    await updateLinkageFields(env, linkage.entryId, { status: 'pending', lastError: '' });
+  }
+  return { ok: true, operation: 'remove', archived, deleted, more, nextSkip: more ? skip + (dataCloudMore ? REMOVE_ROWS : 0) : null, errors };
+}
